@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>LightCraft Pic Watcher</title>
+    <link>https://github.com/KSKHugo/lightcraft-pic-watcher</link>
+    <language>de</language>
+    <item>
+      <title>Version 0.2.0</title>
+      <pubDate>Mon, 30 Nov 2026 07:39:38 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/KSKHugo/lightcraft-pic-watcher/releases/tag/v0.2.0</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+**Neu in 0.2.0**
+
+- **Ordner frei wählbar:** Statt „Downloads“ lässt sich jeder Ordner beobachten, etwa der einer Scanner- oder Kamera-App. Auch in der Ersteinrichtung.
+- **Unterordner:** Bilder in Ordnern innerhalb des beobachteten Ordners zählen mit, zum Beispiel aus einem entpackten Archiv. Abschaltbar.
+- **Automatische Updates:** Die App sucht einmal am Tag bei GitHub nach einer neuen Version und installiert sie nur mit gültiger Signatur. Abschaltbar unter Einstellungen → Updates.
+- Überwachter Ordner und Zielordner dürfen nicht ineinander liegen; die App sagt es, statt still nichts zu tun.
+]]></description>
+      <enclosure url="https://github.com/KSKHugo/lightcraft-pic-watcher/releases/download/v0.2.0/LightCraft-Pic-Watcher-0.2.0.dmg" type="application/x-apple-diskimage" sparkle:edSignature="3aZY7Uj1OQ4yhk5ZK9bTdxP+zMhzm9m+cUWzSvbfiiRD4h62KIbPNelocaxnk9nTzXgnwhZJQdvBA97pyvxqDw==" length="3083598"/>
+    </item>
+  </channel>
+</rss>
