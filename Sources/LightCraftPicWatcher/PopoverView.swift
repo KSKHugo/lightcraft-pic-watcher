@@ -31,6 +31,10 @@ struct PopoverView: View {
             Divider()
             VStack(spacing: 0) {
                 MenuRow(title: "Einstellungen …", shortcut: "⌘,", key: ",", action: openSettings)
+                if model.updates.isAvailable {
+                    MenuRow(title: "Nach Updates suchen …", shortcut: "⌘U", key: "u") { close(); model.updates.checkForUpdates() }
+                        .disabled(!model.updates.canCheck)
+                }
                 MenuRow(title: "LightCraft Pic Watcher beenden", shortcut: "⌘Q", key: "q") { NSApp.terminate(nil) }
             }
             .padding(5)
@@ -90,6 +94,11 @@ struct PopoverView: View {
     }
 
     @ViewBuilder private var hints: some View {
+        if let version = model.updates.availableVersion {
+            Hint(text: "Version \(version) des Pic Watchers ist da.", tone: .accent, action: ("Ansehen und installieren …", {
+                close(); model.updates.checkForUpdates()
+            }))
+        }
         if let problem = model.problem {
             Hint(text: problemText(problem), tone: .red)
         }
@@ -216,7 +225,15 @@ private struct Chip: View {
 }
 
 private struct Hint: View {
-    enum Tone { case red, orange }
+    enum Tone { case red, orange, accent }
+
+    private var color: Color {
+        switch tone {
+        case .red: .red
+        case .orange: .orange
+        case .accent: .watcherAccent
+        }
+    }
     var text: String
     var tone: Tone
     var action: (String, () -> Void)?
@@ -228,10 +245,10 @@ private struct Hint: View {
                 Button(action.0, action: action.1).controlSize(.small)
             }
         }
-        .foregroundStyle(tone == .red ? Color.red : Color.orange)
+        .foregroundStyle(color)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
-        .background((tone == .red ? Color.red : Color.orange).opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         .padding(.horizontal, 12)
         .padding(.top, 8)
     }

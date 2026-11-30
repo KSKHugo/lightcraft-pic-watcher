@@ -258,6 +258,43 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path).filter { !$0.hasPrefix(".") }, ["a.jpg"])
     }
 
+    func testSubfoldersAreIncludedUnlessSwitchedOff() throws {
+        let deep = downloads.appendingPathComponent("Entpackt/Urlaub", isDirectory: true)
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try write("strand.jpg", header: jpegHeader, in: deep)
+        let app = downloads.appendingPathComponent("Werkzeug.app/Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try write("symbol.png", header: pngHeader, in: app)
+
+        var (engine, recorder, clock) = engine()
+        var config = WatchConfiguration(watchFolder: downloads, targetFolder: target, cutoff: .distantPast, includeSubfolders: false)
+        settle(engine, clock, config)
+        XCTAssertEqual(recorder.copied, [], "subfolders switched off")
+
+        (engine, recorder, clock) = self.engine()
+        config.includeSubfolders = true
+        settle(engine, clock, config)
+        XCTAssertEqual(recorder.copied, ["strand.jpg"], "the inside of an app bundle is not looked into")
+    }
+
+    func testFSEventsReportANewFileInANewSubfolder() throws {
+        let recorder = Recorder()
+        let engine = WatchEngine(onEvent: { recorder.add($0) })
+        engine.apply(WatchConfiguration(watchFolder: downloads, targetFolder: target, cutoff: Date().addingTimeInterval(-5)))
+        Thread.sleep(forTimeInterval: 0.8)
+
+        // An archive is unpacked: a folder appears with an image inside.
+        let staging = base.appendingPathComponent("staging/Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try write("see.jpg", header: jpegHeader, in: staging)
+        try FileManager.default.moveItem(at: staging, to: downloads.appendingPathComponent("Album"))
+
+        let deadline = Date().addingTimeInterval(10)
+        while recorder.copied.isEmpty, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        engine.stop()
+        XCTAssertEqual(recorder.copied, ["see.jpg"])
+    }
+
     func testAfterARestartAlreadyCopiedImagesStayQuiet() throws {
         // The previous session copied the image; the catch-up after the restart sees it again.
         let source = try write("alt.jpg", header: jpegHeader)

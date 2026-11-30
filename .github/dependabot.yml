@@ -1,8 +1,12 @@
 # Keeps the pinned GitHub Actions current (security fixes included). The app itself
-# has no third-party Swift packages yet.
+# has one Swift package, Sparkle (updates).
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: swift
     directory: /
     schedule:
       interval: weekly

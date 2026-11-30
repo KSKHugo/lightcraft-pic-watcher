@@ -16,12 +16,25 @@ struct SettingsView: View {
                 .tabItem { Label("Filter", systemImage: "line.3.horizontal.decrease.circle") }.tag("filter")
             LightCraftTab(model: model)
                 .tabItem { Label("LightCraft", systemImage: "photo.on.rectangle") }.tag("lightcraft")
-            AboutTab()
+            UpdatesTab(updates: model.updates)
+                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }.tag("updates")
+            AboutTab(model: model)
                 .tabItem { Label("Über", systemImage: "info.circle") }.tag("about")
         }
         .padding(.top, 8)
         .frame(width: 600, height: 520)
         .tint(.watcherAccent)
+    }
+}
+
+extension View {
+    /// Shows why a chosen folder was not taken.
+    func refusalAlert(_ message: Binding<String?>) -> some View {
+        alert("Dieser Ordner geht nicht", isPresented: Binding(get: { message.wrappedValue != nil }, set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("OK") { message.wrappedValue = nil }
+        } message: {
+            Text(message.wrappedValue ?? "")
+        }
     }
 }
 
@@ -63,21 +76,36 @@ struct PathRow: View {
 private struct GeneralTab: View {
     @Bindable var model: AppModel
     var showOnboarding: () -> Void
+    @State private var refusal: String?
 
     var body: some View {
         Form {
             Section {
                 PathRow(label: "Überwachter Ordner", url: model.prefs.watchFolder) {
-                    if let url = chooseFolder("Überwachter Ordner", startingAt: model.prefs.watchFolder) { model.prefs.watchFolder = url }
+                    if let url = chooseFolder("Überwachter Ordner", startingAt: model.prefs.watchFolder) {
+                        refusal = model.chooseWatchFolder(url)
+                    }
+                }
+                Toggle(isOn: $model.prefs.includeSubfolders) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Unterordner einbeziehen")
+                        Text("Auch Bilder in Ordnern darin, etwa aus einem entpackten Archiv.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 PathRow(label: "Zielordner", url: model.prefs.targetFolder, choose: {
-                    if let url = chooseFolder("Zielordner", startingAt: model.prefs.targetFolder) { model.prefs.targetFolder = url }
+                    if let url = chooseFolder("Zielordner", startingAt: model.prefs.targetFolder) {
+                        refusal = model.chooseTargetFolder(url)
+                    }
                 }, reveal: { model.openTargetFolder() })
+                if !model.watchesDownloads, model.prefs.onlyDownloaded {
+                    Text("Für einen anderen Ordner als „Downloads“ unter „Filter“ meist „Nur Dateien, die macOS als Download kennzeichnet“ ausschalten. Sonst bleiben zum Beispiel Bilder vom Scanner oder aus einer Kamera-App liegen.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             } footer: {
-                Text("Nur neue Dateien zählen. Kopiert wird direkt in den Zielordner, ohne Unterordner: LightCraft liest beim automatischen Import nur die oberste Ebene.")
+                Text("Nur neue Dateien zählen. Kopiert wird direkt in den Zielordner, ohne Unterordner: LightCraft liest beim automatischen Import nur die oberste Ebene. Gleiche Namen bekommen „-1“, „-2“ usw.")
                     .foregroundStyle(.secondary)
             }
-            Section("Original im Download-Ordner") {
+            Section("Original im überwachten Ordner") {
                 Picker("Nach dem Kopieren", selection: $model.prefs.trashOriginal) {
                     Text("Liegen lassen").tag(false)
                     Text("In den Papierkorb legen").tag(true)
@@ -100,6 +128,7 @@ private struct GeneralTab: View {
             }
         }
         .formStyle(.grouped)
+        .refusalAlert($refusal)
     }
 }
 
@@ -278,7 +307,42 @@ struct LightCraftSteps: View {
     }
 }
 
+private struct UpdatesTab: View {
+    @Bindable var updates: UpdateController
+
+    var body: some View {
+        Form {
+            if updates.isAvailable {
+                Section {
+                    Toggle("Automatisch nach Updates suchen", isOn: $updates.automaticallyChecks)
+                    Toggle("Updates automatisch laden und installieren", isOn: $updates.automaticallyInstalls)
+                        .disabled(!updates.automaticallyChecks)
+                    HStack {
+                        Button("Jetzt nach Updates suchen") { updates.checkForUpdates() }.disabled(!updates.canCheck)
+                        Spacer()
+                        if let last = updates.lastCheck {
+                            Text("Zuletzt gesucht: \(last.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } footer: {
+                    Text("Einmal am Tag fragt die App bei GitHub nach, ob es eine neue Version gibt. Ein Update wird nur installiert, wenn seine Signatur zum Schlüssel in der App passt und es mit derselben Developer ID signiert ist. Dabei werden keine Daten über deinen Mac gesendet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    Text("In dieser Entwicklungsversion gibt es keine Updates. Sie stecken nur in den Versionen von GitHub.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 private struct AboutTab: View {
+    let model: AppModel
+
     var body: some View {
         Form {
             Section {
@@ -290,7 +354,7 @@ private struct AboutTab: View {
                 }
             }
             Section("Datenschutz und Sicherheit") {
-                Text("**Kein Netzwerkcode.** Die App sendet nichts, auch keine Statistik.")
+                Text("**Nur eine Verbindung ins Internet:** die Suche nach Updates bei GitHub, abschaltbar unter „Updates“. Sonst sendet die App nichts, auch keine Statistik.")
                 Text("**Download-Ordner nur lesen.** Das Original bleibt, außer du wählst den Papierkorb.")
                 Text("**Nichts wird überschrieben.** Gibt es den Namen schon, bekommt die Kopie „-1“, „-2“ usw.")
                 Text("**Jede Kopie wird geprüft** (SHA-256) und behält die macOS-Download-Kennzeichnung.")

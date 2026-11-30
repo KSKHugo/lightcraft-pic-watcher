@@ -36,7 +36,9 @@ final class AppModel {
     private(set) var problem: WatchProblem?
     private(set) var waiting = 0
     private(set) var lightCraft = LightCraftStatus()
-    private(set) var downloadsAccess: Bool?
+    let updates = UpdateController()
+    /// Whether the watched folder can be read (`nil`: not checked yet).
+    private(set) var watchAccess: Bool?
     private(set) var loginItemStatus: SMAppService.Status = SMAppService.mainApp.status
 
     /// For the status item: called after anything that may change what it shows.
@@ -97,7 +99,8 @@ final class AppModel {
     private func applyToEngine() {
         guard let engine, prefs.onboardingDone else { return }
         engine.apply(WatchConfiguration(watchFolder: prefs.watchFolder, targetFolder: prefs.targetFolder, filters: prefs.filters,
-                                        trashOriginal: prefs.trashOriginal, cutoff: cutoff, paused: prefs.paused))
+                                        trashOriginal: prefs.trashOriginal, cutoff: cutoff, paused: prefs.paused,
+                                        includeSubfolders: prefs.includeSubfolders))
     }
 
     /// Takes the images that are already in the watched folder as well (after asking).
@@ -185,13 +188,40 @@ final class AppModel {
         onChange?()
     }
 
-    /// Lists the Downloads folder once. The first time, macOS asks whether the app may.
-    func requestDownloadsAccess() {
+    /// Lists the watched folder once. For Downloads, Desktop, Documents and external drives
+    /// macOS asks the first time whether the app may.
+    func requestWatchAccess() {
         let folder = prefs.watchFolder
         Task.detached {
             let ok = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil
-            await MainActor.run { self.downloadsAccess = ok }
+            await MainActor.run {
+                if self.prefs.watchFolder == folder { self.watchAccess = ok }
+            }
         }
+    }
+
+    /// Sets the watched folder; returns why not when it clashes with the target folder.
+    func chooseWatchFolder(_ url: URL) -> String? {
+        if let conflict = Preferences.folderConflict(watch: url, target: prefs.targetFolder) { return conflict }
+        guard url != prefs.watchFolder else { return nil }
+        // Only what arrives from now on counts in a newly chosen folder (set before the folder,
+        // whose change goes to the engine right away).
+        cutoff = Date().addingTimeInterval(-5)
+        watchAccess = nil
+        prefs.watchFolder = url
+        requestWatchAccess()
+        return nil
+    }
+
+    /// Sets the target folder; returns why not when it clashes with the watched folder.
+    func chooseTargetFolder(_ url: URL) -> String? {
+        if let conflict = Preferences.folderConflict(watch: prefs.watchFolder, target: url) { return conflict }
+        prefs.targetFolder = url
+        return nil
+    }
+
+    var watchesDownloads: Bool {
+        prefs.watchFolder.standardizedFileURL.path == Preferences.defaultWatchFolder.standardizedFileURL.path
     }
 
     func openPrivacySettings() {

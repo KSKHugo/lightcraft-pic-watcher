@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds the disk image to offer for download: universal app (Apple Silicon and Intel),
 # signed with a "Developer ID Application" certificate, notarized by Apple and stapled,
-# so it opens on any Mac with a double click and no Gatekeeper override.
+# so it opens on any Mac with a double click and no Gatekeeper override. Then signs it for
+# Sparkle and adds it to appcast.xml (Scripts/update_appcast.sh; needs ReleaseNotes/<version>.md).
 #
 # Needs, on the building Mac only (nothing of it lands in this repository):
 #   - a "Developer ID Application" certificate in the keychain
@@ -60,8 +61,8 @@ UNIVERSAL=1 "$ROOT/Scripts/build_app.sh"
 
 echo "==> Code signing (Developer ID $DEVELOPER_ID)"
 # Hardened runtime and a secure timestamp are both required for notarization.
-codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$APP_DIR"
-codesign --verify --strict --deep "$APP_DIR"
+# Inside out: Sparkle's helpers, the framework, then the app.
+"$ROOT/Scripts/sign_app.sh" "$APP_DIR" "$DEVELOPER_ID" --timestamp
 lipo -archs "$APP_DIR/Contents/MacOS/LightCraftPicWatcher" | sed 's/^/    Architectures: /'
 
 echo "==> Building the disk image"
@@ -93,6 +94,10 @@ hdiutil detach "$MOUNT_POINT" >/dev/null
 
 (cd "$RELEASE_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$DMG_PATH").sha256")
 
+echo "==> Adding the release to appcast.xml (EdDSA signature for Sparkle)"
+"$ROOT/Scripts/update_appcast.sh" "$DMG_PATH" "$VERSION" "$BUILD"
+
 echo ""
 echo "Ready for download: $DMG_PATH (version $VERSION, build $BUILD)"
 echo "Checksum:           $DMG_PATH.sha256"
+echo "Next: create the GitHub release v$VERSION with the disk image, then commit and push appcast.xml."

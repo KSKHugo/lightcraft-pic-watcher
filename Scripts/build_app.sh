@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds "LightCraft Pic Watcher.app" from the Swift package into dist/.
-# Signed ad hoc for use on this Mac, with the hardened runtime. The app is not meant for
+# Signed ad hoc for use on this Mac (without the hardened runtime, see sign_app.sh). The app is not meant for
 # the Mac App Store and therefore runs without the App Sandbox.
 #
 # UNIVERSAL=1 builds one binary for Apple Silicon and Intel (used by build_release.sh).
@@ -30,8 +30,15 @@ cp "$ROOT/AppPackaging/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/AppPackaging/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
+# Sparkle (updates). The universal framework from the resolved package; ditto keeps its
+# symbolic links. Its XPC services are only needed by sandboxed apps, so they are left out.
+FRAMEWORK_SRC="$SCRATCH/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+mkdir -p "$APP_DIR/Contents/Frameworks"
+ditto "$FRAMEWORK_SRC" "$APP_DIR/Contents/Frameworks/Sparkle.framework"
+rm -rf "$APP_DIR/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
+       "$APP_DIR/Contents/Frameworks/Sparkle.framework/XPCServices"
+
 echo "==> Code signing (ad hoc)"
-codesign --force --options runtime --sign - "$APP_DIR"
-codesign --verify --strict "$APP_DIR"
+"$ROOT/Scripts/sign_app.sh" "$APP_DIR" -
 
 echo "Built: $APP_DIR"

@@ -15,6 +15,7 @@ struct Preferences: Equatable {
     var photoshop = false
     var minimumKB = 20
     var onlyDownloaded = true
+    var includeSubfolders = true
     var paused = false
     var onboardingDone = false
 
@@ -45,6 +46,7 @@ struct Preferences: Equatable {
         p.photoshop = bool("photoshop", p.photoshop)
         if d.object(forKey: "minimumKB") != nil { p.minimumKB = d.integer(forKey: "minimumKB") }
         p.onlyDownloaded = bool("onlyDownloaded", p.onlyDownloaded)
+        p.includeSubfolders = bool("includeSubfolders", p.includeSubfolders)
         p.paused = bool("paused", p.paused)
         p.onboardingDone = bool("onboardingDone", p.onboardingDone)
         return p
@@ -62,8 +64,21 @@ struct Preferences: Equatable {
         d.set(photoshop, forKey: "photoshop")
         d.set(minimumKB, forKey: "minimumKB")
         d.set(onlyDownloaded, forKey: "onlyDownloaded")
+        d.set(includeSubfolders, forKey: "includeSubfolders")
         d.set(paused, forKey: "paused")
         d.set(onboardingDone, forKey: "onboardingDone")
+    }
+}
+
+extension Preferences {
+    /// Why a pair of folders does not work: the copies would land in the watched folder again.
+    static func folderConflict(watch: URL, target: URL) -> String? {
+        func canonical(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path }
+        let w = canonical(watch), t = canonical(target)
+        if w == t { return "Überwachter Ordner und Zielordner dürfen nicht derselbe Ordner sein." }
+        if t.hasPrefix(w + "/") { return "Der Zielordner darf nicht im überwachten Ordner liegen, sonst würde die App ihre eigenen Kopien wieder finden." }
+        if w.hasPrefix(t + "/") { return "Der überwachte Ordner darf nicht im Zielordner liegen." }
+        return nil
     }
 }
 

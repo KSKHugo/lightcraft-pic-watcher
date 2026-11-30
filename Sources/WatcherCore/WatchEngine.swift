@@ -1,3 +1,4 @@
+import CoreServices
 import Darwin
 import Foundation
 import os
@@ -11,9 +12,12 @@ package struct WatchConfiguration: Equatable, Sendable {
     /// Files that arrived in the watched folder before this moment are left alone.
     package var cutoff: Date
     package var paused: Bool
+    /// Look into subfolders too (an unpacked archive, a folder a browser saved into).
+    package var includeSubfolders: Bool
 
     package init(watchFolder: URL, targetFolder: URL, filters: FilterSettings = FilterSettings(),
-                 trashOriginal: Bool = false, cutoff: Date, paused: Bool = false) {
+                 trashOriginal: Bool = false, cutoff: Date, paused: Bool = false, includeSubfolders: Bool = true) {
+        self.includeSubfolders = includeSubfolders
         self.watchFolder = watchFolder
         self.targetFolder = targetFolder
         self.filters = filters
@@ -45,8 +49,12 @@ package enum WatchEvent: Sendable {
     case scanned(Date)
 }
 
-/// Watches one folder (not its subfolders) and copies every new, complete image into the
-/// target folder. Runs on its own serial queue; events arrive on that queue.
+/// Watches a folder, and on request its subfolders, and copies every new, complete image into
+/// the target folder. Runs on its own serial queue; events arrive on that queue.
+///
+/// FSEvents reports which paths changed; only the folders concerned are listed again. A full
+/// pass runs at the start, after a change of settings, when FSEvents asks for one (events were
+/// dropped) and every few minutes as a safety net.
 package final class WatchEngine: @unchecked Sendable {
     private struct Handled: Hashable {
         var path: String
@@ -60,8 +68,8 @@ package final class WatchEngine: @unchecked Sendable {
     private let log = Logger(subsystem: "de.pascalhugo.lightcraftpicwatcher", category: "engine")
 
     private var configuration: WatchConfiguration?
-    private var folderSource: DispatchSourceFileSystemObject?
-    private var watchedPath: String?
+    private var stream: FSEventStreamRef?
+    private var streamPath: String?
     private var fastTimer: DispatchSourceTimer?
     private var slowTimer: DispatchSourceTimer?
     private var stability = StabilityTracker()
@@ -71,6 +79,11 @@ package final class WatchEngine: @unchecked Sendable {
     private var lastWaiting = -1
     /// When this engine started: files added earlier come from the catch-up.
     private var sessionStart = Date.distantFuture
+    private var fullPassDue = true
+    /// Folders FSEvents reported, with whether their subfolders need a look as well.
+    private var dirtyFolders: [String: Bool] = [:]
+    /// Files that wait (still written, paused): looked at again on every pass.
+    private var waitingFiles: Set<String> = []
 
     package init(now: @escaping @Sendable () -> Date = { Date() }, onEvent: @escaping @Sendable (WatchEvent) -> Void) {
         self.now = now
@@ -78,7 +91,7 @@ package final class WatchEngine: @unchecked Sendable {
     }
 
     deinit {
-        folderSource?.cancel()
+        stopStream()
         fastTimer?.cancel()
         slowTimer?.cancel()
     }
@@ -91,21 +104,22 @@ package final class WatchEngine: @unchecked Sendable {
     package func stop() {
         queue.async {
             self.configuration = nil
-            self.folderSource?.cancel(); self.folderSource = nil; self.watchedPath = nil
+            self.stopStream()
             self.fastTimer?.cancel(); self.fastTimer = nil
             self.slowTimer?.cancel(); self.slowTimer = nil
         }
     }
 
     package func scanSoon() {
-        queue.async { self.scan() }
+        queue.async { self.fullPassDue = true; self.scan() }
     }
 
-    /// For tests: applies settings and runs one pass, synchronously.
+    /// For tests: applies settings and runs one full pass, synchronously.
     package func scanForTesting(_ configuration: WatchConfiguration? = nil) {
         queue.sync {
             if let configuration { self.configuration = configuration }
             if self.sessionStart == .distantFuture { self.sessionStart = self.now() }
+            self.fullPassDue = true
             self.scan()
         }
     }
@@ -114,33 +128,87 @@ package final class WatchEngine: @unchecked Sendable {
         let old = configuration
         configuration = new
         if old == nil, sessionStart == .distantFuture { sessionStart = now() }
-        if old?.watchFolder != new.watchFolder || folderSource == nil {
-            watch(new.watchFolder)
+        if old?.watchFolder != new.watchFolder || stream == nil {
+            startStream(new.watchFolder)
         }
         if slowTimer == nil {
-            // A safety net: a pass every 30 seconds even if no change notice came in.
+            // A safety net: a full pass every two minutes even if no change notice came in.
             let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now() + 30, repeating: 30, leeway: .seconds(5))
-            timer.setEventHandler { [weak self] in self?.scan() }
+            timer.schedule(deadline: .now() + 120, repeating: 120, leeway: .seconds(10))
+            timer.setEventHandler { [weak self] in self?.fullPassDue = true; self?.scan() }
             timer.resume()
             slowTimer = timer
+        }
+        fullPassDue = true
+        scan()
+    }
+
+    // MARK: FSEvents
+
+    private func startStream(_ folder: URL) {
+        stopStream()
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                           retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            guard let info else { return }
+            let engine = Unmanaged<WatchEngine>.fromOpaque(info).takeUnretainedValue()
+            let list = (unsafeBitCast(paths, to: NSArray.self) as? [String]) ?? []
+            engine.received(list, Array(UnsafeBufferPointer(start: flags, count: count)))
+        }
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
+                                             | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot)
+        guard let stream = FSEventStreamCreate(nil, callback, &context, [folder.path] as CFArray,
+                                               FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3, flags) else {
+            log.error("could not watch the folder")
+            return
+        }
+        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamStart(stream)
+        self.stream = stream
+        streamPath = folder.path
+    }
+
+    private func stopStream() {
+        guard let stream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+        self.stream = nil
+        streamPath = nil
+    }
+
+    /// Runs on `queue` (the stream's dispatch queue).
+    private func received(_ paths: [String], _ flags: [FSEventStreamEventFlags]) {
+        guard let config = configuration else { return }
+        let root = Self.canonical(config.watchFolder)
+        let rescan = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged
+                                             | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)
+        let isDirectory = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
+        for (path, flag) in zip(paths, flags) {
+            if flag & rescan != 0 { fullPassDue = true; continue }
+            let path = (path as NSString).standardizingPath
+            guard path == root || path.hasPrefix(root + "/") else { continue }
+            if flag & isDirectory != 0 {
+                // A new or moved-in folder: everything in it is new.
+                if path != root { dirtyFolders[path] = true }
+                markParent(of: path, root: root)
+            } else {
+                markParent(of: path, root: root)
+            }
         }
         scan()
     }
 
-    /// A change notice for the folder itself: files added, removed or renamed.
-    private func watch(_ folder: URL) {
-        folderSource?.cancel()
-        folderSource = nil
-        let fd = open(folder.path, O_EVTONLY | O_CLOEXEC)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: queue)
-        source.setEventHandler { [weak self] in self?.scan() }
-        source.setCancelHandler { close(fd) }
-        source.resume()
-        folderSource = source
-        watchedPath = folder.path
+    private func markParent(of path: String, root: String) {
+        let parent = path == root ? root : (path as NSString).deletingLastPathComponent
+        if dirtyFolders[parent] == nil { dirtyFolders[parent] = false }
     }
+
+    private static func canonical(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    // MARK: passes
 
     /// While a file is still being written, a pass every second.
     private func setFastTimer(_ on: Bool) {
@@ -162,26 +230,41 @@ package final class WatchEngine: @unchecked Sendable {
         onEvent(.problem(new))
     }
 
+    private static let keys: [URLResourceKey] = [.addedToDirectoryDateKey, .creationDateKey, .isSymbolicLinkKey]
+
+    /// The entries of a folder, with its subfolders when asked; hidden files and the inside of
+    /// packages (an app, a photo library) are left out, links to folders are not followed.
+    private func entries(of folder: URL, recursive: Bool) -> [URL] {
+        if recursive {
+            guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Self.keys,
+                                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                                                                  errorHandler: { _, _ in true }) else { return [] }
+            return enumerator.compactMap { $0 as? URL }
+        }
+        return (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Self.keys,
+                                                              options: [.skipsHiddenFiles, .skipsPackageDescendants])) ?? []
+    }
+
+    /// Whether the folder can be listed (macOS refuses it without the user's permission).
+    private static func readable(_ folder: URL) -> String? {
+        guard let dir = opendir(folder.path) else { return String(cString: strerror(errno)) }
+        closedir(dir)
+        return nil
+    }
+
     private func scan() {
         guard let config = configuration else { return }
-        if folderSource == nil || watchedPath != config.watchFolder.path { watch(config.watchFolder) }
-
-        let watch = config.watchFolder.standardizedFileURL.resolvingSymlinksInPath().path
-        let target = config.targetFolder.standardizedFileURL.resolvingSymlinksInPath().path
-        if target == watch || target.hasPrefix(watch + "/") {
+        let root = Self.canonical(config.watchFolder)
+        let target = Self.canonical(config.targetFolder)
+        if target == root || target.hasPrefix(root + "/") {
             report(.targetInsideWatchFolder)
             setFastTimer(false)
             return
         }
-
-        let keys: [URLResourceKey] = [.addedToDirectoryDateKey, .creationDateKey]
-        let entries: [URL]
-        do {
-            entries = try FileManager.default.contentsOfDirectory(at: config.watchFolder, includingPropertiesForKeys: keys,
-                                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants])
-        } catch {
-            report(.watchFolderUnreadable((error as NSError).localizedDescription))
+        if let reason = Self.readable(config.watchFolder) {
+            report(.watchFolderUnreadable(reason))
             setFastTimer(false)
+            fullPassDue = true
             return
         }
         guard targetReachable(config.targetFolder) else {
@@ -191,50 +274,69 @@ package final class WatchEngine: @unchecked Sendable {
         }
         report(nil)
 
-        var present: Set<String> = []
-        var waiting = 0
+        // What to look at in this pass.
+        var candidates: [URL] = []
+        let wasFullPass = fullPassDue
+        if fullPassDue {
+            candidates = entries(of: config.watchFolder, recursive: config.includeSubfolders)
+            fullPassDue = false
+            dirtyFolders = [:]
+        } else {
+            for (folder, deep) in dirtyFolders {
+                if !config.includeSubfolders, folder != root { continue }
+                candidates += entries(of: URL(fileURLWithPath: folder, isDirectory: true), recursive: deep && config.includeSubfolders)
+            }
+            dirtyFolders = [:]
+            candidates += waitingFiles.map { URL(fileURLWithPath: $0) }
+        }
+
+        var seen: Set<String> = []
+        var stillWaiting: Set<String> = []
         let moment = now()
-        for url in entries {
+        for url in candidates {
+            guard seen.insert(url.path).inserted else { continue }
             let name = url.lastPathComponent
-            let values = try? url.resourceValues(forKeys: Set(keys))
+            guard let info = FileProbe.info(url) else { continue }
+            let values = try? url.resourceValues(forKeys: Set(Self.keys))
+            if !info.isRegularFile {
+                // Folders are listed by `entries`; links are never followed.
+                if values?.isSymbolicLink == true {
+                    let key = Handled(path: url.path, size: info.size, modified: info.modified)
+                    if handled.insert(key).inserted { onEvent(.skipped(name: name, reason: .notAFile)) }
+                }
+                continue
+            }
             let added = values?.addedToDirectoryDate ?? values?.creationDate ?? .distantPast
             guard added >= config.cutoff else { continue }
-            guard let info = FileProbe.info(url) else { continue }
             if PartialDownload.isPartial(name) {
                 // A download that stopped long ago (abandoned) is not waited for.
-                if moment.timeIntervalSince(info.modified) < 600 { waiting += 1 }
+                if moment.timeIntervalSince(info.modified) < 600 { stillWaiting.insert(url.path) }
                 continue
             }
             let key = Handled(path: url.path, size: info.size, modified: info.modified)
             if handled.contains(key) { continue }
-            guard info.isRegularFile else {
-                handled.insert(key)
-                // Folders (an unpacked archive) are not looked into; links are never followed.
-                if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-                    onEvent(.skipped(name: name, reason: .notAFile))
-                }
-                continue
-            }
-            present.insert(url.path)
-            if config.paused { waiting += 1; continue }
+            if config.paused { stillWaiting.insert(url.path); continue }
             guard stability.isStable(path: url.path, size: info.size, modified: info.modified, now: moment) else {
-                waiting += 1
+                stillWaiting.insert(url.path)
                 continue
             }
             stability.forget(url.path)
             if process(url, info: info, added: added, config: config) {
                 handled.insert(key)
             } else {
-                waiting += 1
+                stillWaiting.insert(url.path)
             }
         }
-        stability.keepOnly(present)
-        setFastTimer(waiting > 0 && !config.paused)
+        // A partial download is only looked at again through FSEvents (its final name is a new path).
+        waitingFiles = stillWaiting.filter { !PartialDownload.isPartial(($0 as NSString).lastPathComponent) }
+        stability.keepOnly(waitingFiles)
+        setFastTimer(!waitingFiles.isEmpty && !config.paused)
+        let waiting = stillWaiting.count
         if waiting != lastWaiting {
             lastWaiting = waiting
             onEvent(.waiting(count: waiting))
         }
-        onEvent(.scanned(moment))
+        if wasFullPass || !candidates.isEmpty { onEvent(.scanned(moment)) }
     }
 
     /// The target folder exists, or can be made inside a folder that exists (an external drive
